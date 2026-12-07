@@ -5,17 +5,19 @@ name: Dismiss stale approvals
 # so the repo's branch rules stay as they are for everyone else.
 #
 # An approval is dismissed when:
-#   - the author pushes to the PR and the approval is of an earlier commit (a push by anyone else leaves
-#     approvals in place; the comparison uses the head from the push event, so a human push that lands before
-#     this job starts does not cost the approval of the author's commit), or
+#   - the author pushes to the PR and the approval is of a commit before the pushed head (a push by anyone
+#     else leaves approvals in place; the comparison uses the head from the push event, so a human push on
+#     top of the author's commit, approved before this job starts, keeps its approval), or
 #   - it was given before the PR's base branch changed or the PR was reopened.
-# An approval given after one of those, or of the pushed head, stays, so a re-approval counts.
+# An approval given after one of those, or of the pushed head or a commit built on it, stays, so a
+# re-approval counts.
 #
 # GitHub skips `pull_request` runs while the PR has a merge conflict, so a retarget or reopen can go
 # unseen. Every run therefore also reads the PR's events and dismisses approvals older than the latest
 # retarget or reopen, which lets the next run (for example the push that resolves the conflict) catch up.
 #
-# Callers trigger it on `pull_request` (types: synchronize, reopened, edited). GitHub blocks
+# Callers trigger it on `pull_request` (types: opened, synchronize, reopened, edited; `opened` dismisses
+# nothing and only makes the check report on a PR's first commit). GitHub blocks
 # `pull_request_target` in public repos by default, and this job needs no secrets: it checks out nothing and
 # runs no code from the PR, only the script below with the caller's GITHUB_TOKEN.
 
@@ -70,6 +72,16 @@ jobs:
             // The head from the event, not the live head: a human push between the author's push and this job
             // must not make the approval of the author's commit look stale.
             const pushedHead = event.pull_request.head.sha;
+            // An approval of the pushed head, or of a commit built on it, still covers the author's push, so
+            // a human push on top that was approved before this job started keeps its approval. The commit
+            // list is oldest first; a pushed head missing from it (a force-push dropped it) covers nothing.
+            let commitShas = [];
+            if (authorPush) {
+              const commits = await github.paginate(github.rest.pulls.listCommits, { owner, repo, pull_number, per_page: 100 });
+              commitShas = commits.map(c => c.sha);
+            }
+            const pushedIndex = commitShas.indexOf(pushedHead);
+            const covers = sha => pushedIndex !== -1 && commitShas.indexOf(sha) >= pushedIndex;
             // The PR's own events cover a retarget or reopen that GitHub skipped because of a merge conflict.
             // An approval can still name the head commit after one, so the event time decides.
             const events = await github.paginate(github.rest.issues.listEvents, { owner, repo, issue_number: pull_number, per_page: 100 });
@@ -79,7 +91,7 @@ jobs:
               .map(e => Date.parse(e.created_at)));
             const reason = review => {
               if (Date.parse(review.submitted_at) <= resetAt) return 'reset';
-              if (authorPush && review.commit_id !== pushedHead) return 'push';
+              if (authorPush && !covers(review.commit_id)) return 'push';
               return null;
             };
             const stale = reviews.filter(review => review.state === 'APPROVED' && reason(review));
