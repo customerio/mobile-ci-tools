@@ -4,11 +4,16 @@ name: Dismiss stale approvals
 # opened by `author-login` (Moby, through the Talon GitHub App, by default). Other authors' PRs skip the job,
 # so the repo's branch rules stay as they are for everyone else.
 #
-# An approval of an earlier commit is dismissed when:
-#   - the author pushes to the PR (a push by anyone else leaves approvals in place),
-#   - the PR's base branch changes, or
-#   - the PR is reopened.
-# An approval of the current head stays, so a re-approval after a push counts.
+# An approval is dismissed when:
+#   - the author pushes to the PR and the approval is of an earlier commit (a push by anyone else leaves
+#     approvals in place; the comparison uses the head from the push event, so a human push that lands before
+#     this job starts does not cost the approval of the author's commit), or
+#   - it was given before the PR's base branch changed or the PR was reopened.
+# An approval given after one of those, or of the pushed head, stays, so a re-approval counts.
+#
+# GitHub skips `pull_request` runs while the PR has a merge conflict, so a retarget or reopen can go
+# unseen. Every run therefore also reads the PR's events and dismisses approvals older than the latest
+# retarget or reopen, which lets the next run (for example the push that resolves the conflict) catch up.
 #
 # Callers trigger it on `pull_request` (types: synchronize, reopened, edited). GitHub blocks
 # `pull_request_target` in public repos by default, and this job needs no secrets: it checks out nothing and
@@ -37,7 +42,7 @@ jobs:
     if: >-
       ${{ github.event.pull_request.user.login == inputs.author-login
           && github.event.pull_request.head.repo.full_name == github.repository
-          && ((github.event.action == 'synchronize' && github.event.sender.login == inputs.author-login)
+          && (github.event.action == 'synchronize'
               || github.event.action == 'reopened'
               || (github.event.action == 'edited' && github.event.changes.base.ref.from != '')) }}
     runs-on: ${{ inputs.runner-label }}
@@ -47,32 +52,46 @@ jobs:
     steps:
       - name: Dismiss approvals of earlier commits
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          AUTHOR_LOGIN: ${{ inputs.author-login }}
         with:
           retries: 3
           script: |
             const { owner, repo } = context.repo;
             const event = context.payload;
             const pull_number = event.pull_request.number;
-            const baseChanged = event.action === 'edited';
+            const authorPush = event.action === 'synchronize' && event.sender.login === process.env.AUTHOR_LOGIN;
             const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number });
             if (pr.state !== 'open') {
               core.info(`PR is ${pr.state}; nothing to dismiss.`);
               return;
             }
             const reviews = await github.paginate(github.rest.pulls.listReviews, { owner, repo, pull_number, per_page: 100 });
-            // After a base change an approval can still name the head commit, so the event time decides.
-            const changedAt = Date.parse(event.pull_request.updated_at);
-            const stale = reviews.filter(review =>
-              review.state === 'APPROVED' &&
-              (baseChanged ? !(Date.parse(review.submitted_at) > changedAt) : review.commit_id !== pr.head.sha));
-            const message = baseChanged
-              ? 'The base branch changed after this approval. Review the PR again and approve it if it still looks right.'
-              : 'New commits were pushed after this approval. Review the latest changes and approve again if they look right.';
-            core.info(`action=${event.action} sender=${event.sender.login} head=${pr.head.sha.slice(0, 7)} stale=${stale.length}`);
+            // The head from the event, not the live head: a human push between the author's push and this job
+            // must not make the approval of the author's commit look stale.
+            const pushedHead = event.pull_request.head.sha;
+            // The PR's own events cover a retarget or reopen that GitHub skipped because of a merge conflict.
+            // An approval can still name the head commit after one, so the event time decides.
+            const events = await github.paginate(github.rest.issues.listEvents, { owner, repo, issue_number: pull_number, per_page: 100 });
+            const liveReset = ['reopened', 'edited'].includes(event.action) ? Date.parse(event.pull_request.updated_at) : 0;
+            const resetAt = Math.max(liveReset, ...events
+              .filter(e => e.event === 'base_ref_changed' || e.event === 'reopened')
+              .map(e => Date.parse(e.created_at)));
+            const reason = review => {
+              if (Date.parse(review.submitted_at) <= resetAt) return 'reset';
+              if (authorPush && review.commit_id !== pushedHead) return 'push';
+              return null;
+            };
+            const stale = reviews.filter(review => review.state === 'APPROVED' && reason(review));
+            const messages = {
+              reset: 'The PR was reopened or its base branch changed after this approval. Review the PR again and approve it if it still looks right.',
+              push: 'New commits were pushed after this approval. Review the latest changes and approve again if they look right.',
+            };
+            core.info(`action=${event.action} sender=${event.sender.login} head=${pushedHead.slice(0, 7)} stale=${stale.length}`);
             for (const review of stale) {
-              core.info(`Dismissing approval ${review.id} by ${review.user?.login} of ${String(review.commit_id).slice(0, 7)}`);
+              core.info(`Dismissing approval ${review.id} by ${review.user?.login} of ${String(review.commit_id).slice(0, 7)} (${reason(review)})`);
               try {
-                await github.rest.pulls.dismissReview({ owner, repo, pull_number, review_id: review.id, message });
+                await github.rest.pulls.dismissReview({ owner, repo, pull_number, review_id: review.id, message: messages[reason(review)] });
               } catch (error) {
                 // A concurrent run may have dismissed it first; only an approval still standing is a failure.
                 const { data: current } = await github.rest.pulls.getReview({ owner, repo, pull_number, review_id: review.id });
