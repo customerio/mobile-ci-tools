@@ -65,6 +65,10 @@ printf '%s\n' "$*" >> "$STUB_CALLS"
     cat <<'JSON'
 {"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-27-1-iPhone19-4":[{"state":"Shutdown","isAvailable":true,"name":"iPhone Duo","udid":"ZZZ-DUO"}],"com.apple.CoreSimulator.SimRuntime.iOS-27-0":[{"state":"Shutdown","isAvailable":true,"name":"iPhone 17 Pro","udid":"SIM-27"}]}}
 JSON
+  elif [[ "${STUB_PATCH_RUNTIME:-false}" == true ]]; then
+    cat <<'JSON'
+{"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-27-0-1":[{"state":"Shutdown","isAvailable":true,"name":"iPhone 17 Pro","udid":"SIM-27"}]}}
+JSON
   elif [[ "${STUB_ONLY_DEVICE_SPECIFIC_RUNTIME:-false}" == true ]]; then
     cat <<'JSON'
 {"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-27-1-iPhone19-4":[{"state":"Shutdown","isAvailable":true,"name":"iPhone Duo","udid":"ZZZ-DUO"}]}}
@@ -456,6 +460,9 @@ if grep -Fq 'ZZZ-DUO' "$temporary_root/skip-device-specific-runtime/calls"; then
   echo 'The action selected a device-specific runtime over a general one.' >&2
   exit 1
 fi
+
+run_case patch-level-runtime STUB_PATCH_RUNTIME=true
+grep -Fxq 'simulator-runtime=com.apple.CoreSimulator.SimRuntime.iOS-27-0-1' "$temporary_root/patch-level-runtime/output"
 
 if run_case only-device-specific-runtime STUB_ONLY_DEVICE_SPECIFIC_RUNTIME=true; then
   echo 'Expected only a device-specific runtime to fail as unavailable.' >&2
