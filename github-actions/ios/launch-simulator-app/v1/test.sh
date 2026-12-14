@@ -61,6 +61,14 @@ printf '%s\n' "$*" >> "$STUB_CALLS"
     else
       printf '%s\n' "{\"devices\":{\"com.apple.CoreSimulator.SimRuntime.iOS-27-0\":[{\"state\":\"${STUB_RACE_STATE:-Booted}\",\"isAvailable\":true,\"name\":\"iPhone 17 Pro\",\"udid\":\"SIM-27\"}]}}"
     fi
+  elif [[ "${STUB_DEVICE_SPECIFIC_RUNTIME:-false}" == true ]]; then
+    cat <<'JSON'
+{"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-27-1-iPhone19-4":[{"state":"Shutdown","isAvailable":true,"name":"iPhone Duo","udid":"ZZZ-DUO"}],"com.apple.CoreSimulator.SimRuntime.iOS-27-0":[{"state":"Shutdown","isAvailable":true,"name":"iPhone 17 Pro","udid":"SIM-27"}]}}
+JSON
+  elif [[ "${STUB_ONLY_DEVICE_SPECIFIC_RUNTIME:-false}" == true ]]; then
+    cat <<'JSON'
+{"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-27-1-iPhone19-4":[{"state":"Shutdown","isAvailable":true,"name":"iPhone Duo","udid":"ZZZ-DUO"}]}}
+JSON
   elif [[ "${STUB_NO_DEVICES:-false}" == true ]]; then
     printf '%s\n' '{"devices":{}}'
   elif [[ "${STUB_DEVICE_BOOTED:-false}" == true ]]; then
@@ -440,6 +448,21 @@ if grep -Fq 'simctl boot SIM-27' "$temporary_root/already-booted/calls" \
   exit 1
 fi
 
+run_case skip-device-specific-runtime STUB_DEVICE_SPECIFIC_RUNTIME=true
+grep -Fxq 'simulator-udid=SIM-27' "$temporary_root/skip-device-specific-runtime/output"
+grep -Fxq 'simulator-runtime=com.apple.CoreSimulator.SimRuntime.iOS-27-0' "$temporary_root/skip-device-specific-runtime/output"
+grep -Fq 'Skipping device-specific simulator runtime com.apple.CoreSimulator.SimRuntime.iOS-27-1-iPhone19-4' "$temporary_root/skip-device-specific-runtime/launch.log"
+if grep -Fq 'ZZZ-DUO' "$temporary_root/skip-device-specific-runtime/calls"; then
+  echo 'The action selected a device-specific runtime over a general one.' >&2
+  exit 1
+fi
+
+if run_case only-device-specific-runtime STUB_ONLY_DEVICE_SPECIFIC_RUNTIME=true; then
+  echo 'Expected only a device-specific runtime to fail as unavailable.' >&2
+  exit 1
+fi
+grep -Fxq 'failure-reason=runtime-unavailable' "$temporary_root/only-device-specific-runtime/output"
+
 run_case prefer-booted-device STUB_PREFER_BOOTED_DEVICE=true
 grep -Fxq 'simulator-udid=SIM-27' "$temporary_root/prefer-booted-device/output"
 if grep -Fq 'SIM-27-1' "$temporary_root/prefer-booted-device/calls"; then
@@ -518,6 +541,7 @@ if run_case malformed-selection STUB_MALFORMED_SELECTION=true; then
   exit 1
 fi
 grep -Fxq 'failure-reason=runtime-selection-failed' "$temporary_root/malformed-selection/output"
+grep -Fq 'device selection: INVALID UDID' "$temporary_root/malformed-selection/launch.log"
 
 if run_case unexpected-command-failure STUB_SLEEP_FAILS=true; then
   echo 'Expected an unexpected sleep failure to fail.' >&2
