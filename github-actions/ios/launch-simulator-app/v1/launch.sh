@@ -234,8 +234,12 @@ expected = int(sys.argv[1])
 payload = json.load(sys.stdin)
 candidates = []
 for runtime, devices in payload.get("devices", {}).items():
-    match = re.search(r"SimRuntime\.iOS-([0-9]+)(?:-([0-9]+))?", runtime)
+    # Only general iOS runtimes such as iOS-27-0 (numeric parts only). Device-specific
+    # runtimes such as iOS-27-1-iPhone19-4 serve a single hardware model and are skipped.
+    match = re.fullmatch(r"com\.apple\.CoreSimulator\.SimRuntime\.iOS-([0-9]+)(?:-([0-9]+))?(?:-[0-9]+)*", runtime)
     if not match:
+        if "SimRuntime.iOS-" in runtime:
+            print(f"Skipping device-specific simulator runtime {runtime}", file=sys.stderr)
         continue
     major = int(match.group(1))
     minor = int(match.group(2) or 0)
@@ -267,7 +271,7 @@ if [[ "$selection" == *$'\n'* \
   || ! "$simulator_udid" =~ ^[A-Za-z0-9-]+$ \
   || -z "$initial_state" \
   || ! "$simulator_runtime" =~ ^com\.apple\.CoreSimulator\.SimRuntime\.iOS-[0-9-]+$ ]]; then
-  fail runtime-selection-failed 'Could not parse a single simulator identity from device selection.'
+  fail runtime-selection-failed "Could not parse a single simulator identity from device selection: ${selection:0:300}"
 fi
 
 collect_failure_log() {
